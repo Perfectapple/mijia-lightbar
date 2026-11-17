@@ -31,7 +31,9 @@ enum DevTools {
             for dark in [false, true] {
                 let auto = Automation(model: m, live: false)
                 if name == "delay-notice" {
-                    auto.previewState(atHome: false, pausedUntil: Date().addingTimeInterval(5400))
+                    auto.previewState(atHome: false, pausedUntil: Date().addingTimeInterval(5400), lux: nil)
+                } else {
+                    auto.previewState(atHome: true, pausedUntil: nil)
                 }
                 let view = PanelView(model: m, auto: auto)
                     .background(Color(nsColor: .windowBackgroundColor))
@@ -142,6 +144,24 @@ enum DevTools {
         }
         check(at(3) == 2700 && at(12) == 5000 && at(23) == 2700, "day curve: warm at night, 5000 K at noon")
         check(at(8) == 4250 && at(17, 30) == 4500 && at(20) == 3600, "day curve: ramps in between")
+        check(AmbientCurve.base(lux: 0) == 55 && AmbientCurve.base(lux: 10) == 55, "light curve: moderate in a dark room")
+        check(AmbientCurve.base(lux: 100) == 75, "light curve: fills in a dim room")
+        check(AmbientCurve.base(lux: 400) == 50 && AmbientCurve.base(lux: 1000) == 25 && AmbientCurve.base(lux: 20000) == 10,
+              "light curve: backs off in bright light")
+        check((0...40).allSatisfy { i in
+            let a = AmbientCurve.base(lux: pow(10, Double(i) / 10)), b = AmbientCurve.base(lux: pow(10, Double(i + 1) / 10))
+            return abs(a - b) <= 12
+        }, "light curve: no jumps between neighbouring light levels")
+        let pref = AmbientCurve.offset(lux: 500, chosen: 60)
+        check(AmbientCurve.target(lux: 500, offset: pref) == 60, "a hand-picked brightness is kept at the same room light")
+        check(AmbientCurve.target(lux: 2000, offset: pref) < 60 && AmbientCurve.target(lux: 80, offset: pref) > 60,
+              "and the lamp still dims in brighter light and fills in dimmer light")
+        check(AmbientCurve.target(lux: 5, offset: 90) == 100 && AmbientCurve.target(lux: 5000, offset: -90) == 5, "brightness stays within 5–100")
+        var taught = 0
+        m.onManualBrightness = { taught += 1 }
+        m.setBrightness(33, auto: true)
+        m.setBrightness(44)
+        check(taught == 1 && m.brightness == 44, "only a manual brightness change teaches the preference")
         var shared = 0
         m.refresh { _ in shared += 1 }
         m.refresh { _ in shared += 1 }

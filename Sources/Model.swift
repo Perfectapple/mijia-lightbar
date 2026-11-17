@@ -89,6 +89,8 @@ final class LightModel: ObservableObject {
     var onNeedsAttention: (() -> Void)?
     /// The user changed the light by hand (as opposed to automation).
     var onManualLight: (() -> Void)?
+    /// The user picked a brightness by hand (slider, steppers, shortcuts, scenes).
+    var onManualBrightness: (() -> Void)?
 
     private let helper: Helper?
     private var pending: [(String, Any)] = []
@@ -349,23 +351,36 @@ final class LightModel: ObservableObject {
     }
 
     /// Used by automation: never counts as a manual change.
-    func autoPower(_ on: Bool, ct target: Double? = nil) {
+    func autoPower(_ on: Bool, ct target: Double? = nil, brightness level: Double? = nil) {
         isOn = on
         var items: [(String, Any)] = [("on", on)]
         if on, let t = target {
             ct = t
             items.append(("ct", Int(t)))
         }
+        if on, let b = level {
+            brightness = b
+            items.append(("brightness", Int(b)))
+        }
         push(items, forceRefresh: true)
     }
 
     func togglePower() { setPower(!isOn) }
 
-    func setBrightness(_ v: Double) {
+    func setBrightness(_ v: Double, auto: Bool = false) {
         let c = min(max(v.rounded(), Self.brightnessRange.lowerBound), Self.brightnessRange.upperBound)
+        if auto {
+            // automation only adjusts a lamp that is already on
+            guard isOn else { return }
+            brightness = c
+            mode = 0
+            push([("brightness", Int(c))])
+            return
+        }
         brightness = c
         mode = 0
         push(turningOn() + [("brightness", Int(c))])
+        onManualBrightness?()
     }
 
     func setCT(_ v: Double, auto: Bool = false) {
@@ -392,6 +407,7 @@ final class LightModel: ObservableObject {
         mode = 0
         onManualLight?()
         push(turningOn() + [("brightness", Int(scene.brightness)), ("ct", Int(scene.ct))])
+        onManualBrightness?()
     }
 
     func isActive(_ scene: LightScene) -> Bool {

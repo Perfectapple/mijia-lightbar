@@ -123,6 +123,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 guard let self = self else { return }
                 let f = self.statusItem.button?.window?.frame ?? .zero
                 FileHandle.standardError.write("idle \(Int(Automation.idleSeconds()))s heldAwake \(Automation.displayHeldAwake())\n".data(using: .utf8)!)
+                FileHandle.standardError.write("ambient \(self.auto.ambient) lux \(self.auto.lux ?? -1) target \(self.auto.ambientTarget ?? -1) brightness \(self.model.brightness)\n".data(using: .utf8)!)
                 let line = "status item frame \(f) hidden \(self.statusIconHidden) atHome \(self.auto.atHome) networks \(self.auto.homeNetworks)\n"
                 FileHandle.standardError.write(line.data(using: .utf8)!)
             }

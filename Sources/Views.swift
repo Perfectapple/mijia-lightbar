@@ -295,6 +295,22 @@ struct PanelView: View {
                 }
                 miniSwitch($auto.circadian)
             }
+            HStack {
+                Label("光感亮度", systemImage: "sensor").font(.callout)
+                Spacer()
+                if auto.ambient {
+                    Text(verbatim: auto.lux.map { "环境 \(Int($0)) lux" } ?? "读不到光感")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(auto.ambientUnavailable ? .orange : .secondary)
+                }
+                miniSwitch($auto.ambient)
+            }
+            if auto.ambient, auto.ambientUnavailable {
+                Text("合上盖子，或这台 Mac 没有环境光传感器时，光感亮度不工作。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             if auto.circadian, auto.circadianPaused, let until = auto.pausedUntil {
                 HStack(spacing: 6) {
                     Text("你手动调过色温，节律暂停到 \(until.formatted(date: .omitted, time: .shortened))")

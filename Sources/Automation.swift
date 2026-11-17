@@ -26,6 +26,16 @@ final class Automation: ObservableObject {
             if circadian { resumeCircadian() }
         }
     }
+    /// Brightness follows the room light measured by the Mac's ambient light sensor.
+    @Published var ambient: Bool {
+        didSet {
+            store(ambient, "auto.ambient")
+            if ambient { beginAmbient() } else { lux = nil }
+        }
+    }
+    /// Smoothed room light in lux; nil while the sensor cannot be read.
+    @Published private(set) var lux: Double?
+    @Published private(set) var ambientUnavailable = false
     @Published var onlyHomeNetwork: Bool { didSet { store(onlyHomeNetwork, "auto.onlyHome"); checkNetwork() } }
     @Published private(set) var homeNetworks: [String]
     @Published private(set) var atHome = true
@@ -43,6 +53,12 @@ final class Automation: ObservableObject {
     private var turnedOffByUs = false
     private var lastAutoCT: Double?
     private var lastSync = Date.distantPast
+
+    private let sensor = AmbientLight()
+    private var luxSmooth: Double?
+    private var ambientOffset: Double
+    private var lastAutoBrightness: Double?
+    private var lastAmbientApply = Date.distantPast
     private var launched = false
 
     init(model: LightModel, live: Bool = true) {
@@ -52,6 +68,8 @@ final class Automation: ObservableObject {
         offAway = d.object(forKey: "auto.offAway") as? Bool ?? false
         idleMinutes = d.object(forKey: "auto.idleMinutes") as? Int ?? 10
         circadian = d.object(forKey: "auto.circadian") as? Bool ?? false
+        ambient = d.object(forKey: "auto.ambient") as? Bool ?? false
+        ambientOffset = d.object(forKey: "auto.ambientOffset") as? Double ?? 0
         onlyHomeNetwork = d.object(forKey: "auto.onlyHome") as? Bool ?? true
         homeNetworks = d.stringArray(forKey: "auto.homeNetworks") ?? []
         self.model = model
@@ -61,6 +79,7 @@ final class Automation: ObservableObject {
             onWake = true
             offAway = true
             circadian = true
+            ambient = true
         }
     }
 
@@ -68,7 +87,7 @@ final class Automation: ObservableObject {
         if live { UserDefaults.standard.set(v, forKey: key) }
     }
 
-    var enabled: Bool { onWake || offAway || circadian }
+    var enabled: Bool { onWake || offAway || circadian || ambient }
     private var usable: Bool { model?.phase == .ready && (atHome || !onlyHomeNetwork) }
     var circadianPaused: Bool { pausedUntil.map { $0 > Date() } ?? false }
 
@@ -77,6 +96,10 @@ final class Automation: ObservableObject {
     func start() {
         guard live, let model = model else { return }
         model.onManualLight = { [weak self] in self?.manualChange() }
+        model.onManualBrightness = { [weak self] in
+            guard let self = self, self.ambient else { return }
+            self.learn(model.brightness)
+        }
 
         let ws = NSWorkspace.shared.notificationCenter
         ws.addObserver(self, selector: #selector(wentAway), name: NSWorkspace.willSleepNotification, object: nil)
@@ -92,6 +115,11 @@ final class Automation: ObservableObject {
             guard let self = self, !self.launched else { return }
             self.launched = true
             self.lastSync = Date()
+            // Mode already on but never taught (first run after an update): start from the
+            // brightness the lamp has now instead of jumping to the default curve.
+            if self.ambient, UserDefaults.standard.object(forKey: "auto.ambientOffset") == nil, model.isOn {
+                self.learn(model.brightness)
+            }
             self.checkNetwork { self.arrive(force: true) }
         }.store(in: &bag)
 
@@ -147,6 +175,7 @@ final class Automation: ObservableObject {
             return
         }
         if let p = pausedUntil, p <= Date() { pausedUntil = nil }
+        if away == nil { sampleAmbient() }
 
         // Every 5 minutes while present: keep the known state fresh and follow the day curve.
         guard away == nil, enabled, Date().timeIntervalSince(lastSync) >= 300 else { return }
@@ -175,6 +204,7 @@ final class Automation: ObservableObject {
     private func arrive(force: Bool = false) {
         guard force || away != nil else { return }
         away = nil
+        luxSmooth = ambient ? sensor.lux() : nil  // the room may have changed while away
         let restore = turnedOffByUs
         turnedOffByUs = false
         guard onWake || restore else { return }
@@ -198,16 +228,86 @@ final class Automation: ObservableObject {
                 self.lastSync = Date()
                 if model.isOn {
                     self.followDay()
-                } else if self.circadian, !self.circadianPaused {
-                    let t = Automation.dayCT(at: Date())
-                    self.lastAutoCT = t
-                    model.autoPower(true, ct: t)
                 } else {
-                    model.autoPower(true)
+                    var ctTarget: Double?
+                    if self.circadian, !self.circadianPaused {
+                        ctTarget = Automation.dayCT(at: Date())
+                        self.lastAutoCT = ctTarget
+                    }
+                    var level: Double?
+                    if self.ambient, let lux = self.luxSmooth {
+                        level = AmbientCurve.target(lux: lux, offset: self.ambientOffset)
+                        self.lastAutoBrightness = level
+                    }
+                    model.autoPower(true, ct: ctTarget, brightness: level)
                 }
             }
         }
     }
+
+    // MARK: Brightness from room light
+
+    private func beginAmbient() {
+        guard live else { return }
+        luxSmooth = sensor.lux()
+        lux = luxSmooth?.rounded()
+        ambientUnavailable = luxSmooth == nil
+        lastAmbientApply = .distantPast
+        // Switching the mode on keeps the brightness the user has now and follows the room from there.
+        if let m = model, m.isOn, m.hasState { learn(m.brightness) }
+    }
+
+    /// Called every two seconds while the user is present.
+    private func sampleAmbient() {
+        guard ambient else { return }
+        guard let raw = sensor.lux() else {
+            if !ambientUnavailable { ambientUnavailable = true }
+            if lux != nil { lux = nil }
+            luxSmooth = nil
+            return
+        }
+        if ambientUnavailable { ambientUnavailable = false }
+        // Exponential smoothing with a time constant of about 30 s: a passing shadow or a hand
+        // over the sensor does not move the lamp.
+        let s = luxSmooth.map { $0 + (raw - $0) * 0.07 } ?? raw
+        luxSmooth = s
+        if let shown = lux {
+            if abs(s - shown) >= max(3, shown * 0.05) { lux = s.rounded() }
+        } else {
+            lux = s.rounded()
+        }
+        if Date().timeIntervalSince(lastAmbientApply) >= 20 { followAmbient() }
+    }
+
+    private func followAmbient() {
+        guard ambient, usable, away == nil, let model = model, model.isOn, model.hasState,
+              let s = luxSmooth else { return }
+        // 6 points of hysteresis keeps small drifts in daylight from nudging the lamp.
+        guard abs(AmbientCurve.target(lux: s, offset: ambientOffset) - model.brightness) >= 6 else { return }
+        lastAmbientApply = Date()
+        model.refresh(force: true) { [weak self] ok in
+            guard let self = self, ok, model.isOn, self.away == nil, let s = self.luxSmooth else { return }
+            // Brightness changed outside the app (remote knob, Mi Home): take it as the new preference.
+            if let last = self.lastAutoBrightness, abs(model.brightness - last) > 3 {
+                self.learn(model.brightness)
+                return
+            }
+            let t = AmbientCurve.target(lux: s, offset: self.ambientOffset)
+            guard abs(t - model.brightness) >= 6 else { return }
+            self.lastAutoBrightness = t
+            model.setBrightness(t, auto: true)
+        }
+    }
+
+    /// A brightness picked by hand teaches the curve: the same room light gives this level from now on.
+    private func learn(_ chosen: Double) {
+        lastAutoBrightness = chosen
+        guard let s = luxSmooth ?? sensor.lux() else { return }
+        ambientOffset = AmbientCurve.offset(lux: s, chosen: chosen)
+        store(ambientOffset, "auto.ambientOffset")
+    }
+
+    var ambientTarget: Double? { luxSmooth.map { AmbientCurve.target(lux: $0, offset: ambientOffset) } }
 
     // MARK: Colour temperature through the day
 
@@ -333,8 +433,11 @@ final class Automation: ObservableObject {
 
     // MARK: Previews
 
-    func previewState(atHome: Bool, pausedUntil: Date?) {
+    func previewState(atHome: Bool, pausedUntil: Date?, lux: Double? = 430) {
         self.atHome = atHome
         self.pausedUntil = pausedUntil
+        self.lux = lux
+        self.luxSmooth = lux
+        self.ambientUnavailable = lux == nil
     }
 }
