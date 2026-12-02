@@ -129,6 +129,11 @@ enum DevTools {
         check(m.brightness == 50, "shortcut raises brightness by 10")
         m.hotkeyCT(-400)
         check(m.ct == 2950, "shortcut warms by 400 K")
+        m.setMode(1)
+        m.hotkeyToggleDeskMode()
+        check(m.mode == 4, "shortcut switches computer mode to office mode")
+        m.hotkeyToggleDeskMode()
+        check(m.mode == 1, "shortcut switches office mode back to computer mode")
 
         m.apply(scene: LightScene.all[2])
         check(m.ct == 6500 && m.brightness == 60 && m.isActive(LightScene.all[2]), "scene sets brightness and colour temperature")

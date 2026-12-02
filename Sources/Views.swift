@@ -415,6 +415,7 @@ struct PanelView: View {
                 Section("快捷键（⌃⌥⌘ +）") {
                     Text("K　打开面板")
                     Text("0　开关灯")
+                    Text("9　电脑 / 办公模式切换")
                     Text("=  /  -　亮度增减")
                     Text("]  /  [　色温冷暖")
                 }

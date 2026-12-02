@@ -468,4 +468,18 @@ final class LightModel: ObservableObject {
                                 fraction: (self.ct - r.lowerBound) / (r.upperBound - r.lowerBound)))
         }
     }
+
+    /// Toggles between the two desk modes this shortcut is meant for: 电脑 (1) and 办公 (4).
+    func hotkeyToggleDeskMode() {
+        whenFresh {
+            guard self.device?.isBar2 == true else {
+                self.onHUD?(HUDInfo(symbol: "exclamationmark.triangle", text: "此灯不支持模式切换", fraction: nil))
+                return
+            }
+            let next = self.mode == 4 ? 1 : 4
+            self.setMode(next)
+            self.onHUD?(HUDInfo(symbol: next == 1 ? "desktopcomputer" : "briefcase",
+                                text: next == 1 ? "电脑模式" : "办公模式", fraction: nil))
+        }
+    }
 }
