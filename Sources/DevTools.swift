@@ -62,8 +62,6 @@ enum DevTools {
             $0.scenes[1].name = "写代码"
             $0.scenes[1].brightness = 66
             $0.scenes[1].ct = 5200
-            $0.modePresets[3].brightness = 66
-            $0.modePresets[3].ct = 4800
         }
         let sheets: [(String, AnyView)] = [
             ("settings-presets", AnyView(PresetSettingsView(model: settingsModel, close: {}))),
@@ -177,7 +175,7 @@ enum DevTools {
         m.resetToggleModes()
 
         // lamp-mode presets: mode + brightness + ct land together; the highlight survives the mode-0 readback
-        m.apply(modePreset: m.modePresets[3])
+        m.apply(modePreset: ModePreset.all[3])
         check(m.mode == 4 && m.activeModePreset == 4 && m.brightness == 70 && m.ct == 5000,
               "lamp-mode preset applies mode, brightness and colour temperature")
         spin(2.0)
@@ -192,21 +190,12 @@ enum DevTools {
         check(m.activeModePreset == nil, "manual brightness clears the lamp-mode highlight")
         m.setToggleModeA(4)
         m.setToggleModeB(2)
-        m.apply(modePreset: m.modePresets[3])
+        m.apply(modePreset: ModePreset.all[3])
         m.hotkeyToggleDeskMode()
         check(m.activeModePreset == 2 && m.mode == 2, "hotkey switches away from the active lamp preset")
         m.hotkeyToggleDeskMode()
         check(m.activeModePreset == 4 && m.mode == 4, "hotkey switches back to the active lamp preset")
         m.resetToggleModes()
-        var mpCustom = m.modePresets[0]
-        mpCustom.brightness = 66
-        mpCustom.ct = 5200
-        m.modePresets[0] = mpCustom
-        let reloadedMP = LightModel(helper: nil, settingsDefaults: suite)
-        check(reloadedMP.modePresets[0].brightness == 66 && reloadedMP.modePresets[0].ct == 5200,
-              "lamp-mode preset persists")
-        m.resetModePresets()
-        check(m.modePresets == ModePreset.all, "lamp-mode preset reset restores the default")
 
         m.apply(scene: LightScene.all[2])
         check(m.ct == 6500 && m.brightness == 60 && m.isActive(LightScene.all[2]), "scene sets brightness and colour temperature")

@@ -230,7 +230,7 @@ struct PanelView: View {
                     .help("编辑预设")
                 }
                 HStack(spacing: 6) {
-                    ForEach(model.modePresets) { mp in
+                    ForEach(ModePreset.all) { mp in
                         let info = LightMode.all.first { $0.id == mp.id }
                         tile(info?.symbol ?? "lightbulb", info?.name ?? "模式",
                              detail: "\(Int(mp.ct))K·\(Int(mp.brightness))%",
@@ -466,12 +466,11 @@ struct PresetSettingsView: View {
                 Spacer()
                 Button("全部恢复默认") {
                     model.resetToggleModes()
-                    model.resetModePresets()
                     model.resetScenes()
                 }
                 .font(.caption)
             }
-            Text("灯内预设会同时设置模式、亮度和色温；修改立即保存。")
+            Text("场景预设的名称、亮度和色温会立即保存。")
                 .font(.caption)
                 .foregroundStyle(.secondary)
 
@@ -498,13 +497,6 @@ struct PresetSettingsView: View {
                     }
 
                     VStack(alignment: .leading, spacing: 6) {
-                        sectionTitle("灯内预设")
-                        ForEach($model.modePresets) { $mp in
-                            modeRow($mp)
-                        }
-                    }
-
-                    VStack(alignment: .leading, spacing: 6) {
                         sectionTitle("场景预设")
                         ForEach($model.scenes) { $scene in
                             sceneRow($scene)
@@ -521,38 +513,8 @@ struct PresetSettingsView: View {
             }
         }
         .padding(16)
-        .frame(width: 400, height: 600)
-        .onDisappear {
-            model.normalizeModePresets()
-            model.normalizeScenes()
-        }
-    }
-
-    private func modeRow(_ mp: Binding<ModePreset>) -> some View {
-        let info = LightMode.all.first { $0.id == mp.wrappedValue.id }
-        return VStack(alignment: .leading, spacing: 5) {
-            HStack(spacing: 8) {
-                Image(systemName: info?.symbol ?? "lightbulb")
-                    .font(.system(size: 13))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 16)
-                Text(info?.name ?? "模式").font(.callout)
-                Spacer()
-                Button("重置") { model.resetModePreset(id: mp.wrappedValue.id) }
-                    .font(.caption)
-                    .buttonStyle(.link)
-            }
-            sliderRow("亮度", value: mp.wrappedValue.brightness, range: LightModel.brightnessRange,
-                      style: .fill(Palette.amber), suffix: "%", step: 1) {
-                mp.wrappedValue.brightness = $0
-            }
-            sliderRow("色温", value: mp.wrappedValue.ct, range: LightModel.ctRange,
-                      style: .gradient([Palette.warm, Palette.neutral, Palette.cool]), suffix: "K", step: 50) {
-                mp.wrappedValue.ct = $0
-            }
-        }
-        .padding(7)
-        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.primary.opacity(0.05)))
+        .frame(width: 400, height: 560)
+        .onDisappear { model.normalizeScenes() }
     }
 
     private func sceneRow(_ scene: Binding<LightScene>) -> some View {

@@ -39,13 +39,14 @@ enum PanelSettingsPage: String, Identifiable {
     var id: String { rawValue }
 }
 
-/// Per-mode brightness + colour temperature for the four built-in lamp modes.
-/// The lamp reports mode 0 once brightness/ct are overwritten, so the app also
-/// keeps `activeModePreset` to remember which tile was chosen.
-struct ModePreset: Identifiable, Codable, Equatable {
+/// Per-mode brightness + colour temperature for the four built-in lamp modes
+/// (fixed defaults, not user editable). The lamp reports mode 0 once
+/// brightness/ct are overwritten, so the app also keeps `activeModePreset`
+/// to remember which tile was chosen.
+struct ModePreset: Identifiable, Equatable {
     let id: Int
-    var brightness: Double
-    var ct: Double
+    let brightness: Double
+    let ct: Double
 
     static let all: [ModePreset] = [
         ModePreset(id: 1, brightness: 80, ct: 5000),
@@ -53,24 +54,6 @@ struct ModePreset: Identifiable, Codable, Equatable {
         ModePreset(id: 3, brightness: 60, ct: 4000),
         ModePreset(id: 4, brightness: 70, ct: 5000),
     ]
-
-    private static let storageKey = "modePresets"
-
-    static func load(from defaults: UserDefaults) -> [ModePreset] {
-        guard let data = defaults.data(forKey: storageKey),
-              let saved = try? JSONDecoder().decode([ModePreset].self, from: data) else {
-            return all
-        }
-        return all.map { def in
-            guard let s = saved.first(where: { $0.id == def.id }) else { return def }
-            return ModePreset(id: def.id, brightness: s.brightness, ct: s.ct)
-        }
-    }
-
-    static func save(_ presets: [ModePreset], to defaults: UserDefaults) {
-        guard let data = try? JSONEncoder().encode(presets) else { return }
-        defaults.set(data, forKey: storageKey)
-    }
 }
 
 /// Brightness + colour temperature pairs for common desk tasks. The four slots are fixed;
@@ -133,9 +116,6 @@ final class LightModel: ObservableObject {
     @Published var scenes: [LightScene] {
         didSet { LightScene.save(scenes, to: settingsDefaults) }
     }
-    @Published var modePresets: [ModePreset] {
-        didSet { ModePreset.save(modePresets, to: settingsDefaults) }
-    }
     /// The lamp-mode tile the user last picked; survives the lamp's mode-0 readback.
     @Published var activeModePreset: Int? = nil
     @Published var delayOn = false
@@ -193,7 +173,6 @@ final class LightModel: ObservableObject {
         self.toggleModeA = pair.0
         self.toggleModeB = pair.1
         self.scenes = LightScene.load(from: settingsDefaults)
-        self.modePresets = ModePreset.load(from: settingsDefaults)
         helper?.onEvent = { [weak self] in self?.handleEvent($0) }
         helper?.onExit = { [weak self] in
             guard let self = self else { return }
@@ -567,16 +546,6 @@ final class LightModel: ObservableObject {
         scenes[i] = def
     }
 
-    func resetModePresets() {
-        modePresets = ModePreset.all
-    }
-
-    func resetModePreset(id: Int) {
-        guard let i = modePresets.firstIndex(where: { $0.id == id }),
-              let def = ModePreset.all.first(where: { $0.id == id }) else { return }
-        modePresets[i] = def
-    }
-
     /// Clamp hand-edited values and fall back to the default name when the field is empty.
     func normalizeScenes() {
         var out = scenes
@@ -588,16 +557,6 @@ final class LightModel: ObservableObject {
             out[i].ct = min(max((out[i].ct / 50).rounded() * 50, Self.ctRange.lowerBound), Self.ctRange.upperBound)
         }
         if out != scenes { scenes = out }
-    }
-
-    /// Clamp hand-edited lamp-mode preset values.
-    func normalizeModePresets() {
-        var out = modePresets
-        for i in out.indices {
-            out[i].brightness = min(max(out[i].brightness.rounded(), Self.brightnessRange.lowerBound), Self.brightnessRange.upperBound)
-            out[i].ct = min(max((out[i].ct / 50).rounded() * 50, Self.ctRange.lowerBound), Self.ctRange.upperBound)
-        }
-        if out != modePresets { modePresets = out }
     }
 
     /// minutes == nil cancels the timer.
