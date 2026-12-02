@@ -100,6 +100,9 @@ struct PanelView: View {
             footer
         }
         .frame(width: 300)
+        .sheet(item: $model.settingsPage) { page in
+            PresetSettingsView(model: model) { model.settingsPage = nil }
+        }
     }
 
     private func centered<C: View>(@ViewBuilder _ content: () -> C) -> some View {
@@ -159,7 +162,7 @@ struct PanelView: View {
         if !dev.online { return "设备离线" }
         if !model.hasState { return "读取中…" }
         if !model.isOn { return "已关闭" }
-        if let m = LightMode.name(model.mode) { return "已开启 · \(m)模式" }
+        if let m = LightMode.name(model.activeModePreset ?? model.mode) { return "已开启 · \(m)模式" }
         return "已开启"
     }
 
@@ -216,9 +219,26 @@ struct PanelView: View {
             }
 
             VStack(alignment: .leading, spacing: 6) {
-                sectionTitle("专业预设")
+                HStack {
+                    sectionTitle("预设")
+                    Spacer()
+                    Button { model.settingsPage = .presets } label: {
+                        Image(systemName: "slider.horizontal.3").font(.caption)
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.secondary)
+                    .help("编辑预设")
+                }
                 HStack(spacing: 6) {
-                    ForEach(LightScene.all) { sc in
+                    ForEach(model.modePresets) { mp in
+                        let info = LightMode.all.first { $0.id == mp.id }
+                        tile(info?.symbol ?? "lightbulb", info?.name ?? "模式",
+                             detail: "\(Int(mp.ct))K·\(Int(mp.brightness))%",
+                             selected: model.isActive(modePreset: mp)) { model.apply(modePreset: mp) }
+                    }
+                }
+                HStack(spacing: 6) {
+                    ForEach(model.scenes) { sc in
                         tile(sc.symbol, sc.name, detail: "\(Int(sc.ct))K·\(Int(sc.brightness))%",
                              selected: model.isActive(sc)) { model.apply(scene: sc) }
                     }
@@ -226,17 +246,6 @@ struct PanelView: View {
             }
 
             if model.device?.isBar2 == true {
-                VStack(alignment: .leading, spacing: 6) {
-                    sectionTitle("灯内模式")
-                    HStack(spacing: 6) {
-                        ForEach(LightMode.all, id: \.id) { m in
-                            tile(m.symbol, m.name, detail: nil, selected: model.isOn && model.mode == m.id) {
-                                model.setMode(m.id)
-                            }
-                        }
-                    }
-                }
-
                 HStack {
                     Label("延时关灯", systemImage: "timer").font(.callout)
                     Spacer()
@@ -345,7 +354,7 @@ struct PanelView: View {
         Button(action: action) {
             VStack(spacing: 2) {
                 Image(systemName: symbol).font(.system(size: 14)).frame(height: 17)
-                Text(name).font(.caption)
+                Text(name).font(.caption).lineLimit(1).minimumScaleFactor(0.75)
                 if let detail = detail {
                     Text(detail)
                         .font(.system(size: 8.5).monospacedDigit())
@@ -415,9 +424,11 @@ struct PanelView: View {
                 Section("快捷键（⌃⌥⌘ +）") {
                     Text("K　打开面板")
                     Text("0　开关灯")
-                    Text("9　电脑 / 办公模式切换")
+                    Text("9　\(model.toggleModeAName) / \(model.toggleModeBName) 切换")
                     Text("=  /  -　亮度增减")
                     Text("]  /  [　色温冷暖")
+                    Divider()
+                    Button("编辑预设…") { model.settingsPage = .presets }
                 }
                 Divider()
                 Toggle("登录时启动", isOn: Binding(get: { LoginItem.enabled }, set: { LoginItem.set($0, byUser: true) }))
@@ -439,6 +450,156 @@ struct PanelView: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
+    }
+}
+
+// MARK: Settings sheets
+
+struct PresetSettingsView: View {
+    @ObservedObject var model: LightModel
+    var close: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("预设").font(.headline)
+                Spacer()
+                Button("全部恢复默认") {
+                    model.resetToggleModes()
+                    model.resetModePresets()
+                    model.resetScenes()
+                }
+                .font(.caption)
+            }
+            Text("灯内预设会同时设置模式、亮度和色温；修改立即保存。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        sectionTitle("9 键切换的模式")
+                        Picker("第一个模式", selection: Binding(get: { model.toggleModeA },
+                                                               set: { model.setToggleModeA($0) })) {
+                            ForEach(LightMode.all, id: \.id) { m in
+                                Label(m.name, systemImage: m.symbol).tag(m.id)
+                            }
+                        }
+                        Picker("第二个模式", selection: Binding(get: { model.toggleModeB },
+                                                               set: { model.setToggleModeB($0) })) {
+                            ForEach(LightMode.all, id: \.id) { m in
+                                Label(m.name, systemImage: m.symbol).tag(m.id)
+                            }
+                        }
+                        Text("当前：\(model.toggleModeAName) ↔ \(model.toggleModeBName)")
+                            .font(.caption).foregroundStyle(.secondary)
+                        Button("恢复默认（电脑 ↔ 办公）") { model.resetToggleModes() }
+                            .buttonStyle(.link).font(.caption)
+                    }
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        sectionTitle("灯内预设")
+                        ForEach($model.modePresets) { $mp in
+                            modeRow($mp)
+                        }
+                    }
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        sectionTitle("场景预设")
+                        ForEach($model.scenes) { $scene in
+                            sceneRow($scene)
+                        }
+                    }
+                }
+                .padding(.vertical, 2)
+            }
+
+            Divider()
+            HStack {
+                Spacer()
+                Button("完成") { close() }.keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(16)
+        .frame(width: 400, height: 600)
+        .onDisappear {
+            model.normalizeModePresets()
+            model.normalizeScenes()
+        }
+    }
+
+    private func modeRow(_ mp: Binding<ModePreset>) -> some View {
+        let info = LightMode.all.first { $0.id == mp.wrappedValue.id }
+        return VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 8) {
+                Image(systemName: info?.symbol ?? "lightbulb")
+                    .font(.system(size: 13))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 16)
+                Text(info?.name ?? "模式").font(.callout)
+                Spacer()
+                Button("重置") { model.resetModePreset(id: mp.wrappedValue.id) }
+                    .font(.caption)
+                    .buttonStyle(.link)
+            }
+            sliderRow("亮度", value: mp.wrappedValue.brightness, range: LightModel.brightnessRange,
+                      style: .fill(Palette.amber), suffix: "%", step: 1) {
+                mp.wrappedValue.brightness = $0
+            }
+            sliderRow("色温", value: mp.wrappedValue.ct, range: LightModel.ctRange,
+                      style: .gradient([Palette.warm, Palette.neutral, Palette.cool]), suffix: "K", step: 50) {
+                mp.wrappedValue.ct = $0
+            }
+        }
+        .padding(7)
+        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.primary.opacity(0.05)))
+    }
+
+    private func sceneRow(_ scene: Binding<LightScene>) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 8) {
+                Image(systemName: scene.wrappedValue.symbol)
+                    .font(.system(size: 13))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 16)
+                TextField("名称", text: scene.name)
+                    .textFieldStyle(.roundedBorder)
+                    .controlSize(.small)
+                    .frame(width: 86)
+                Spacer()
+                Button("重置") { model.resetScene(id: scene.wrappedValue.id) }
+                    .font(.caption)
+                    .buttonStyle(.link)
+            }
+            sliderRow("亮度", value: scene.wrappedValue.brightness, range: LightModel.brightnessRange,
+                      style: .fill(Palette.amber), suffix: "%", step: 1) {
+                scene.wrappedValue.brightness = $0
+            }
+            sliderRow("色温", value: scene.wrappedValue.ct, range: LightModel.ctRange,
+                      style: .gradient([Palette.warm, Palette.neutral, Palette.cool]), suffix: "K", step: 50) {
+                scene.wrappedValue.ct = $0
+            }
+        }
+        .padding(7)
+        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.primary.opacity(0.05)))
+    }
+
+    /// Custom track slider: same look as the main panel, without the system tick marks.
+    private func sliderRow(_ label: String, value: Double, range: ClosedRange<Double>,
+                           style: TrackSlider.Style, suffix: String, step: Double,
+                           onChange: @escaping (Double) -> Void) -> some View {
+        HStack(spacing: 8) {
+            Text(label).font(.caption).foregroundStyle(.secondary).frame(width: 30, alignment: .leading)
+            TrackSlider(value: value, range: range, style: style) {
+                onChange(($0 / step).rounded() * step)
+            }
+            Text(verbatim: "\(Int(value))\(suffix)")
+                .font(.caption.monospacedDigit()).frame(width: 46, alignment: .trailing)
+        }
+    }
+
+    private func sectionTitle(_ text: String) -> some View {
+        Text(text).font(.caption).foregroundStyle(.secondary)
     }
 }
 

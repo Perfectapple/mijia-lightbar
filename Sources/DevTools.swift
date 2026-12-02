@@ -7,7 +7,10 @@ enum DevTools {
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
 
         func model(_ configure: (LightModel) -> Void) -> LightModel {
-            let m = LightModel(helper: nil)
+            let suiteName = "io.github.andyhuo520.lightbar.preview"
+            let suite = UserDefaults(suiteName: suiteName)!
+            suite.removePersistentDomain(forName: suiteName)
+            let m = LightModel(helper: nil, settingsDefaults: suite)
             m.devices = [Device(did: "1", name: "米家显示器挂灯2", model: "xiaomi.light.bar2", online: true)]
             m.selectedDID = "1"
             m.hasState = true
@@ -16,7 +19,7 @@ enum DevTools {
         }
 
         let cases: [(String, LightModel)] = [
-            ("on", model { $0.phase = .ready; $0.isOn = true; $0.brightness = 62; $0.ct = 4300; $0.mode = 1 }),
+            ("on", model { $0.phase = .ready; $0.isOn = true; $0.brightness = 62; $0.ct = 4300; $0.mode = 1; $0.activeModePreset = 1 }),
             ("off", model { $0.phase = .ready; $0.isOn = false; $0.brightness = 30; $0.ct = 2700; $0.mode = 0 }),
             ("delay-notice", model {
                 $0.phase = .ready; $0.isOn = true; $0.brightness = 100; $0.ct = 6500; $0.mode = 4
@@ -49,6 +52,30 @@ enum DevTools {
             .padding(16)
             .background(Color(white: 0.86))
         render(AnyView(hud), dark: false, to: dir.appendingPathComponent("hud-light.png"))
+
+        let settingsModel = model {
+            $0.phase = .ready
+            $0.isOn = true
+            $0.brightness = 62
+            $0.ct = 4300
+            $0.mode = 1
+            $0.scenes[1].name = "写代码"
+            $0.scenes[1].brightness = 66
+            $0.scenes[1].ct = 5200
+            $0.modePresets[3].brightness = 66
+            $0.modePresets[3].ct = 4800
+        }
+        let sheets: [(String, AnyView)] = [
+            ("settings-presets", AnyView(PresetSettingsView(model: settingsModel, close: {}))),
+        ]
+        for (name, view) in sheets {
+            let styled = view
+                .background(Color(nsColor: .windowBackgroundColor))
+                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .padding(16)
+                .background(Color(white: 0.86))
+            render(AnyView(styled), dark: false, to: dir.appendingPathComponent("\(name)-light.png"))
+        }
     }
 
     private static func render(_ view: AnyView, dark: Bool, to url: URL) {
@@ -93,7 +120,10 @@ enum DevTools {
         }
 
         let helper = Helper(mock: true)
-        let m = LightModel(helper: helper)
+        let suiteName = "io.github.andyhuo520.lightbar.selftest"
+        let suite = UserDefaults(suiteName: suiteName)!
+        suite.removePersistentDomain(forName: suiteName)
+        let m = LightModel(helper: helper, settingsDefaults: suite)
         m.boot()
         wait("boots to ready") { m.phase == .ready && m.hasState }
         check(m.device?.isBar2 == true, "picked the bar2 device")
@@ -129,14 +159,69 @@ enum DevTools {
         check(m.brightness == 50, "shortcut raises brightness by 10")
         m.hotkeyCT(-400)
         check(m.ct == 2950, "shortcut warms by 400 K")
+        m.resetToggleModes()
         m.setMode(1)
         m.hotkeyToggleDeskMode()
         check(m.mode == 4, "shortcut switches computer mode to office mode")
         m.hotkeyToggleDeskMode()
         check(m.mode == 1, "shortcut switches office mode back to computer mode")
+        m.setToggleModeA(2)
+        m.setToggleModeB(3)
+        m.setMode(2)
+        m.hotkeyToggleDeskMode()
+        check(m.mode == 3, "custom pair switches the first mode to the second")
+        m.hotkeyToggleDeskMode()
+        check(m.mode == 2, "custom pair switches the second mode back to the first")
+        let reloadedModes = LightModel(helper: nil, settingsDefaults: suite)
+        check(reloadedModes.toggleModeA == 2 && reloadedModes.toggleModeB == 3, "custom pair persists")
+        m.resetToggleModes()
+
+        // lamp-mode presets: mode + brightness + ct land together; the highlight survives the mode-0 readback
+        m.apply(modePreset: m.modePresets[3])
+        check(m.mode == 4 && m.activeModePreset == 4 && m.brightness == 70 && m.ct == 5000,
+              "lamp-mode preset applies mode, brightness and colour temperature")
+        spin(2.0)
+        remote = [:]
+        helper.send("state", ["did": "mock-1"]) { if case .success(let a) = $0 { remote = a as? [String: Any] ?? [:] } }
+        wait("lamp-mode preset lands") {
+            (remote["brightness"] as? Int) == 70 && (remote["ct"] as? Int) == 5000 && (remote["mode"] as? Int) == 0
+        }
+        check(m.activeModePreset == 4, "lamp-mode highlight survives the mode-0 readback")
+        check(m.mode == 0, "lamp-mode readback follows the firmware mode")
+        m.setBrightness(55)
+        check(m.activeModePreset == nil, "manual brightness clears the lamp-mode highlight")
+        m.setToggleModeA(4)
+        m.setToggleModeB(2)
+        m.apply(modePreset: m.modePresets[3])
+        m.hotkeyToggleDeskMode()
+        check(m.activeModePreset == 2 && m.mode == 2, "hotkey switches away from the active lamp preset")
+        m.hotkeyToggleDeskMode()
+        check(m.activeModePreset == 4 && m.mode == 4, "hotkey switches back to the active lamp preset")
+        m.resetToggleModes()
+        var mpCustom = m.modePresets[0]
+        mpCustom.brightness = 66
+        mpCustom.ct = 5200
+        m.modePresets[0] = mpCustom
+        let reloadedMP = LightModel(helper: nil, settingsDefaults: suite)
+        check(reloadedMP.modePresets[0].brightness == 66 && reloadedMP.modePresets[0].ct == 5200,
+              "lamp-mode preset persists")
+        m.resetModePresets()
+        check(m.modePresets == ModePreset.all, "lamp-mode preset reset restores the default")
 
         m.apply(scene: LightScene.all[2])
         check(m.ct == 6500 && m.brightness == 60 && m.isActive(LightScene.all[2]), "scene sets brightness and colour temperature")
+        var custom = LightScene.all[0]
+        custom.name = "写代码"
+        custom.ct = 5200
+        custom.brightness = 66
+        m.scenes[0] = custom
+        m.apply(scene: m.scenes[0])
+        check(m.ct == 5200 && m.brightness == 66 && m.isActive(m.scenes[0]), "custom scene applies")
+        let reloadedScenes = LightModel(helper: nil, settingsDefaults: suite)
+        check(reloadedScenes.scenes[0].name == "写代码" && reloadedScenes.scenes[0].brightness == 66,
+              "custom scene persists")
+        m.resetScene(id: "focus")
+        check(m.scenes[0] == LightScene.all[0], "scene reset restores the default")
         var manual = 0
         m.onManualLight = { manual += 1 }
         m.setCT(4000, auto: true)

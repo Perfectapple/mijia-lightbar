@@ -260,7 +260,9 @@ class Mock:
         time.sleep(0.15)
         values = dict(values)
         self.st.update(values)
-        if ("brightness" in values or "ct" in values) and "mode" not in values:
+        # The real lamp drops its mode to 0 whenever brightness/ct are overwritten,
+        # even when a mode is set in the same request.
+        if "brightness" in values or "ct" in values:
             self.st["mode"] = 0
         return True
 
