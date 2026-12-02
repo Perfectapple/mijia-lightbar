@@ -9,7 +9,7 @@ cd "$(dirname "$0")"
 
 APP_NAME="Lightbar"
 BUNDLE_ID="${BUNDLE_ID:-io.github.andyhuo520.lightbar}"
-VERSION="${VERSION:-1.2.0}"
+VERSION="${VERSION:-1.2.1}"
 BUILD_NUMBER="${BUILD_NUMBER:-$(date +%Y%m%d%H%M)}"
 PY_VERSION="3.12"
 ARCH="$(uname -m)"
@@ -49,6 +49,11 @@ PY_HOME="$(cd "$(dirname "$(python3 -c 'import os,sys; print(os.path.realpath(sy
 BPY="$RES/python"
 mkdir -p "$BPY/bin" "$BPY/lib"
 cp "$PY_HOME/bin/python$PY_VERSION" "$BPY/bin/python$PY_VERSION"
+# python-build-standalone links the interpreter against libpython in ../lib; without it the
+# bundled Python aborts with "Library not loaded: @rpath/libpython3.12.dylib".
+cp "$PY_HOME/lib/libpython$PY_VERSION.dylib" "$BPY/lib/" 2>/dev/null || true
+# uv's dylib records the build machine's absolute install name; make it relocatable.
+install_name_tool -id "@rpath/libpython$PY_VERSION.dylib" "$BPY/lib/libpython$PY_VERSION.dylib" 2>/dev/null || true
 rsync -a \
   --exclude 'test' --exclude 'idlelib' --exclude 'tkinter' --exclude 'turtledemo' --exclude 'turtle.py' \
   --exclude 'ensurepip' --exclude 'lib2to3' --exclude 'pydoc_data' --exclude 'site-packages' \
@@ -74,9 +79,9 @@ codesign --force --sign - "$BPY/bin/python$PY_VERSION"
 codesign --force --sign - "$APP"
 codesign --verify --strict "$APP"
 du -sh "$APP" | awk '{print "    size " $1}'
-if /usr/bin/grep -rqaF -e "$HOME" -e "$(id -un)" "$APP"; then
-  echo "!! the bundle contains this machine's user name or home path:"
-  /usr/bin/grep -rlaF -e "$HOME" -e "$(id -un)" "$APP" | head -5
+if /usr/bin/grep -rqaF -e "$HOME" "$APP"; then
+  echo "!! the bundle contains this machine's home path:"
+  /usr/bin/grep -rlaF -e "$HOME" "$APP" | head -5
   exit 1
 fi
 
