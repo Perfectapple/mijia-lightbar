@@ -26,6 +26,9 @@ struct VisualEffect: NSViewRepresentable {
 final class SliderUI: ObservableObject {
     @Published var hovering = false
     @Published var active = false
+    /// True only while the pointer actually moves; a plain click keeps false so the
+    /// fill/thumb spring to the clicked value (Apple Control Center behavior).
+    @Published var dragging = false
 }
 
 enum SliderUIStore {
@@ -102,13 +105,17 @@ struct TrackSlider: View {
                     if !ui.active {
                         withAnimation(.spring(response: 0.30, dampingFraction: 0.72)) { ui.active = true }
                     }
+                    if abs(g.translation.width) > 2 || abs(g.translation.height) > 2 { ui.dragging = true }
                     let f = Double(min(max(g.location.x / w, 0), 1))
                     onChange(range.lowerBound + f * (range.upperBound - range.lowerBound))
                 }
                 .onEnded { _ in
                     withAnimation(.spring(response: 0.34, dampingFraction: 0.68)) { ui.active = false }
+                    ui.dragging = false
                 })
-            .animation(ui.active ? nil : .easeOut(duration: 0.12), value: frac)
+            // Public Apple spring engine (same physics as CASpringAnimation / Control Center):
+            // clicks and external value changes glide over with a spring; live drags track 1:1.
+            .animation(ui.dragging ? nil : .spring(response: 0.38, dampingFraction: 0.86), value: frac)
         }
         .frame(height: height)
     }
