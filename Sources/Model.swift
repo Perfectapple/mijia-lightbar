@@ -48,11 +48,12 @@ struct ModePreset: Identifiable, Equatable {
     let brightness: Double
     let ct: Double
 
+    /// The lamp's own factory defaults for the four built-in modes.
     static let all: [ModePreset] = [
-        ModePreset(id: 1, brightness: 80, ct: 5000),
-        ModePreset(id: 2, brightness: 70, ct: 3000),
-        ModePreset(id: 3, brightness: 60, ct: 4000),
-        ModePreset(id: 4, brightness: 70, ct: 5000),
+        ModePreset(id: 1, brightness: 50, ct: 2700),
+        ModePreset(id: 2, brightness: 60, ct: 3500),
+        ModePreset(id: 3, brightness: 50, ct: 4000),
+        ModePreset(id: 4, brightness: 100, ct: 4500),
     ]
 }
 

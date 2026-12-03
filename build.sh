@@ -9,7 +9,7 @@ cd "$(dirname "$0")"
 
 APP_NAME="Lightbar"
 BUNDLE_ID="${BUNDLE_ID:-io.github.andyhuo520.lightbar}"
-VERSION="${VERSION:-1.4.1}"
+VERSION="${VERSION:-1.4.2}"
 BUILD_NUMBER="${BUILD_NUMBER:-$(date +%Y%m%d%H%M)}"
 PY_VERSION="3.12"
 ARCH="$(uname -m)"

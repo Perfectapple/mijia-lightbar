@@ -176,14 +176,16 @@ enum DevTools {
 
         // lamp-mode presets: mode + brightness + ct land together; the highlight survives the mode-0 readback
         m.apply(modePreset: ModePreset.all[3])
-        check(m.mode == 4 && m.activeModePreset == 4 && m.brightness == 70 && m.ct == 5000,
+        check(m.mode == 4 && m.activeModePreset == 4 && m.brightness == 100 && m.ct == 4500,
               "lamp-mode preset applies mode, brightness and colour temperature")
         spin(2.0)
         remote = [:]
         helper.send("state", ["did": "mock-1"]) { if case .success(let a) = $0 { remote = a as? [String: Any] ?? [:] } }
         wait("lamp-mode preset lands") {
-            (remote["brightness"] as? Int) == 70 && (remote["ct"] as? Int) == 5000 && (remote["mode"] as? Int) == 0
+            (remote["brightness"] as? Int) == 100 && (remote["ct"] as? Int) == 4500 && (remote["mode"] as? Int) == 0
         }
+        check(ModePreset.all.map { [Int($0.brightness), Int($0.ct)] } == [[50, 2700], [60, 3500], [50, 4000], [100, 4500]],
+              "lamp-mode presets match the lamp's factory defaults")
         check(m.activeModePreset == 4, "lamp-mode highlight survives the mode-0 readback")
         check(m.mode == 0, "lamp-mode readback follows the firmware mode")
         m.setBrightness(55)
