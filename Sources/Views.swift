@@ -21,26 +21,51 @@ struct VisualEffect: NSViewRepresentable {
     func updateNSView(_ nsView: NSVisualEffectView, context: Context) {}
 }
 
-/// Control Center style slider (the macOS display/volume look): a thin rounded track,
-/// a white filled portion up to the thumb, and a round white thumb that overhangs the track.
-/// Apple's Control Center slider itself is private API, so this recreates its geometry.
+/// Per-slider interaction state. Bare swiftc cannot expand SwiftUI macros (@State),
+/// so state lives in stable ObservableObject instances keyed by slider identity.
+final class SliderUI: ObservableObject {
+    @Published var hovering = false
+    @Published var active = false
+}
+
+enum SliderUIStore {
+    private static var map: [String: SliderUI] = [:]
+    static func ui(_ key: String) -> SliderUI {
+        if let u = map[key] { return u }
+        let u = SliderUI()
+        map[key] = u
+        return u
+    }
+}
+
+/// Pixel-matched replica of the macOS Control Center brightness/volume slider
+/// (measured on macOS 27): 4pt track, white fill, NO thumb at rest; a white rounded
+/// thumb springs in on hover; while pressed it grows into a larger outlined bubble
+/// with a transparent interior; releasing springs back. Track thickness never changes.
+/// Apple ships this only as private SwiftUI views inside system extensions
+/// (Sound.appex / DisplaysExt.appex), so there is no public or linkable API to call.
 struct TrackSlider: View {
     enum Style { case plain, gradient([Color]) }
 
     let value: Double
     let range: ClosedRange<Double>
     let style: Style
+    @ObservedObject var ui: SliderUI
     let onChange: (Double) -> Void
 
-    private let thumb: CGFloat = 20
-    private let track: CGFloat = 6
+    private let track: CGFloat = 4
     private let height: CGFloat = 22
+    private let hoverSize = CGSize(width: 17, height: 15)
+    private let pressSize = CGSize(width: 23, height: 19)
 
     var body: some View {
         GeometryReader { geo in
             let w = geo.size.width
-            let frac = CGFloat((value - range.lowerBound) / (range.upperBound - range.lowerBound))
-            let x = thumb / 2 + (w - thumb) * min(max(frac, 0), 1)
+            let frac = min(max(CGFloat((value - range.lowerBound) / (range.upperBound - range.lowerBound)), 0), 1)
+            let x = frac * w
+            let knobW = ui.active ? pressSize.width : hoverSize.width
+            let knobH = ui.active ? pressSize.height : hoverSize.height
+            let cx = min(max(x, knobW / 2), w - knobW / 2)
             ZStack(alignment: .leading) {
                 Capsule()
                     .fill(Color.primary.opacity(0.22))
@@ -50,25 +75,40 @@ struct TrackSlider: View {
                     Capsule()
                         .fill(Color.white)
                         .frame(width: max(x, track), height: track)
-                        .shadow(color: .black.opacity(0.10), radius: 1, y: 0.5)
                 case .gradient(let colors):
                     Capsule()
                         .fill(LinearGradient(colors: colors, startPoint: .leading, endPoint: .trailing))
                         .frame(height: track)
                 }
-                Circle()
-                    .fill(Color.white)
-                    .shadow(color: .black.opacity(0.30), radius: 2.5, y: 1)
-                    .overlay(Circle().strokeBorder(Color.black.opacity(0.06)))
-                    .frame(width: thumb, height: thumb)
-                    .offset(x: x - thumb / 2)
+                RoundedRectangle(cornerRadius: knobH / 2 - 1, style: .continuous)
+                    .fill(ui.active ? Color.white.opacity(0.06) : Color.white)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: knobH / 2 - 1, style: .continuous)
+                            .strokeBorder(Color.primary.opacity(ui.active ? 0.45 : 0), lineWidth: 1)
+                    )
+                    .shadow(color: .black.opacity(ui.active ? 0.10 : (ui.hovering ? 0.18 : 0)), radius: 2, y: 0.5)
+                    .frame(width: knobW, height: knobH)
+                    .opacity(ui.hovering || ui.active ? 1 : 0)
+                    .scaleEffect(ui.hovering || ui.active ? 1 : 0.5)
+                    .offset(x: cx - knobW / 2)
             }
             .frame(height: height)
             .contentShape(Rectangle())
-            .gesture(DragGesture(minimumDistance: 0).onChanged { g in
-                let f = Double(min(max((g.location.x - thumb / 2) / (w - thumb), 0), 1))
-                onChange(range.lowerBound + f * (range.upperBound - range.lowerBound))
-            })
+            .onHover { h in
+                withAnimation(.spring(response: 0.30, dampingFraction: 0.72)) { ui.hovering = h }
+            }
+            .gesture(DragGesture(minimumDistance: 0)
+                .onChanged { g in
+                    if !ui.active {
+                        withAnimation(.spring(response: 0.30, dampingFraction: 0.72)) { ui.active = true }
+                    }
+                    let f = Double(min(max(g.location.x / w, 0), 1))
+                    onChange(range.lowerBound + f * (range.upperBound - range.lowerBound))
+                }
+                .onEnded { _ in
+                    withAnimation(.spring(response: 0.34, dampingFraction: 0.68)) { ui.active = false }
+                })
+            .animation(ui.active ? nil : .easeOut(duration: 0.12), value: frac)
         }
         .frame(height: height)
     }
@@ -205,7 +245,7 @@ struct PanelView: View {
                 HStack(spacing: 8) {
                     Image(systemName: "sun.min").font(.system(size: 10)).foregroundStyle(.secondary)
                     TrackSlider(value: model.brightness, range: LightModel.brightnessRange,
-                                style: .plain) { model.setBrightness($0) }
+                                style: .plain, ui: SliderUIStore.ui("panel.b")) { model.setBrightness($0) }
                     Image(systemName: "sun.max.fill").font(.system(size: 12)).foregroundStyle(.secondary)
                 }
             }
@@ -217,7 +257,7 @@ struct PanelView: View {
                 HStack(spacing: 8) {
                     Image(systemName: "flame.fill").font(.system(size: 10)).foregroundStyle(Palette.warm)
                     TrackSlider(value: model.ct, range: LightModel.ctRange,
-                                style: .plain) { model.setCT($0) }
+                                style: .plain, ui: SliderUIStore.ui("panel.c")) { model.setCT($0) }
                     Image(systemName: "snowflake").font(.system(size: 11)).foregroundStyle(Palette.cool)
                 }
                 HStack(spacing: 4) {
@@ -564,11 +604,11 @@ struct PresetSettingsView: View {
                     .font(.caption)
                     .buttonStyle(.link)
             }
-            sliderRow("亮度", value: scene.wrappedValue.brightness, range: LightModel.brightnessRange,
+            sliderRow("亮度", key: "scene.\(scene.wrappedValue.id).b", value: scene.wrappedValue.brightness, range: LightModel.brightnessRange,
                       style: .plain, suffix: "%", step: 1) {
                 scene.wrappedValue.brightness = $0
             }
-            sliderRow("色温", value: scene.wrappedValue.ct, range: LightModel.ctRange,
+            sliderRow("色温", key: "scene.\(scene.wrappedValue.id).c", value: scene.wrappedValue.ct, range: LightModel.ctRange,
                       style: .plain, suffix: "K", step: 50) {
                 scene.wrappedValue.ct = $0
             }
@@ -578,12 +618,12 @@ struct PresetSettingsView: View {
     }
 
     /// Custom track slider: same look as the main panel, without the system tick marks.
-    private func sliderRow(_ label: String, value: Double, range: ClosedRange<Double>,
+    private func sliderRow(_ label: String, key: String, value: Double, range: ClosedRange<Double>,
                            style: TrackSlider.Style, suffix: String, step: Double,
                            onChange: @escaping (Double) -> Void) -> some View {
         HStack(spacing: 8) {
             Text(label).font(.caption).foregroundStyle(.secondary).frame(width: 30, alignment: .leading)
-            TrackSlider(value: value, range: range, style: style) {
+            TrackSlider(value: value, range: range, style: style, ui: SliderUIStore.ui(key)) {
                 onChange(($0 / step).rounded() * step)
             }
             Text(verbatim: "\(Int(value))\(suffix)")
