@@ -175,6 +175,8 @@ class Cloud:
         # values is an ordered list of [name, value] pairs
         params = [{"did": did, "siid": PROPS[k][0], "piid": PROPS[k][1], "value": v}
                   for k, v in values]
+        if os.environ.get("LIGHTBAR_DEBUG"):
+            print(f"[set {time.strftime('%H:%M:%S')}] {values}", file=sys.stderr, flush=True)
         ret = self._call(self.api.set_devices_prop, params)
         if isinstance(ret, dict):
             ret = [ret]

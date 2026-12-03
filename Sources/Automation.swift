@@ -96,9 +96,9 @@ final class Automation: ObservableObject {
     func start() {
         guard live, let model = model else { return }
         model.onManualLight = { [weak self] in self?.manualChange() }
-        model.onManualBrightness = { [weak self] in
+        model.onManualBrightness = { [weak self] value in
             guard let self = self, self.ambient else { return }
-            self.learn(model.brightness)
+            self.learn(value)
         }
 
         let ws = NSWorkspace.shared.notificationCenter

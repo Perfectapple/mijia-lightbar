@@ -19,7 +19,7 @@ enum DevTools {
         }
 
         let cases: [(String, LightModel)] = [
-            ("on", model { $0.phase = .ready; $0.isOn = true; $0.brightness = 62; $0.ct = 4300; $0.mode = 1; $0.activeModePreset = 1 }),
+            ("on", model { $0.phase = .ready; $0.isOn = true; $0.brightness = 62; $0.ct = 4300; $0.mode = 1; $0.activePresetKey = "mode:1" }),
             ("off", model { $0.phase = .ready; $0.isOn = false; $0.brightness = 30; $0.ct = 2700; $0.mode = 0 }),
             ("delay-notice", model {
                 $0.phase = .ready; $0.isOn = true; $0.brightness = 100; $0.ct = 6500; $0.mode = 4
@@ -153,61 +153,79 @@ enum DevTools {
                 && (remote["delay"] as? Bool) == true && (remote["delayTime"] as? Int) == 15
         }
         m.setDelay(nil)
+        m.setBrightness(40)
+        spin(0.9)
         m.hotkeyBrightness(10)
-        check(m.brightness == 50, "shortcut raises brightness by 10")
+        wait("shortcut glides brightness up by 10") { m.brightness == 50 }
+        let ctBefore = m.ct
         m.hotkeyCT(-400)
-        check(m.ct == 2950, "shortcut warms by 400 K")
-        m.resetToggleModes()
-        m.setMode(1)
-        m.hotkeyToggleDeskMode()
-        check(m.mode == 4, "shortcut switches computer mode to office mode")
-        m.hotkeyToggleDeskMode()
-        check(m.mode == 1, "shortcut switches office mode back to computer mode")
-        m.setToggleModeA(2)
-        m.setToggleModeB(3)
-        m.setMode(2)
-        m.hotkeyToggleDeskMode()
-        check(m.mode == 3, "custom pair switches the first mode to the second")
-        m.hotkeyToggleDeskMode()
-        check(m.mode == 2, "custom pair switches the second mode back to the first")
-        let reloadedModes = LightModel(helper: nil, settingsDefaults: suite)
-        check(reloadedModes.toggleModeA == 2 && reloadedModes.toggleModeB == 3, "custom pair persists")
-        m.resetToggleModes()
+        wait("shortcut glides the colour temperature warmer") { m.ct == ctBefore - 400 }
 
-        // lamp-mode presets: mode + brightness + ct land together; the highlight survives the mode-0 readback
+        // the shortcut cycles every preset: four lamp modes, then the four scenes
+        m.resetCycle()
+        check(m.cycleKeys.count == 8, "cycle covers all presets by default")
+        m.apply(modePreset: ModePreset.all[0])
+        check(m.resolvedPresetKey == "mode:1", "applying a lamp preset marks it active")
+        m.cyclePreset()
+        check(m.resolvedPresetKey == "mode:2", "shortcut cycles to the next preset")
+        m.cyclePreset()
+        check(m.resolvedPresetKey == "mode:3", "shortcut keeps cycling")
         m.apply(modePreset: ModePreset.all[3])
-        check(m.mode == 4 && m.activeModePreset == 4 && m.brightness == 100 && m.ct == 4500,
-              "lamp-mode preset applies mode, brightness and colour temperature")
-        spin(2.0)
+        m.cyclePreset()
+        check(m.resolvedPresetKey == "scene:focus", "cycle continues from the lamp modes into the scenes")
+        m.cyclePreset()
+        check(m.resolvedPresetKey == "scene:read", "cycle walks the scene presets")
+        m.setCycleEnabled("scene:read", false)
+        m.apply(modePreset: ModePreset.all[3])
+        m.cyclePreset()
+        check(m.resolvedPresetKey == "scene:focus", "an unchecked preset is skipped")
+        m.cyclePreset()
+        check(m.resolvedPresetKey == "scene:d65", "skipped preset stays out of the loop")
+        let reloadedCycle = LightModel(helper: nil, settingsDefaults: suite)
+        check(!reloadedCycle.cycleKeys.contains("scene:read") && reloadedCycle.cycleKeys.count == 7,
+              "cycle selection persists")
+        m.resetCycle()
+        check(m.cycleKeys.count == 8, "cycle reset restores every preset")
+
+        // lamp-mode presets fade instead of jumping: the value must pass through the middle
+        m.setBrightness(100)
+        m.setCT(6500)
+        spin(1.0)
+        m.apply(modePreset: ModePreset.all[0])
+        var midPoints: [Double] = []
+        for _ in 0..<12 {
+            spin(0.06)
+            midPoints.append(m.brightness)
+        }
+        wait("lamp-mode preset still lands exactly on its values") {
+            m.brightness == 50 && m.ct == 2700
+        }
+        check(midPoints.contains { $0 > 50 && $0 < 100 }, "lamp-mode preset glides through intermediate values")
+        check(m.resolvedPresetKey == "mode:1", "lamp-mode highlight survives the mode-0 readback")
+        spin(1.2)
         remote = [:]
         helper.send("state", ["did": "mock-1"]) { if case .success(let a) = $0 { remote = a as? [String: Any] ?? [:] } }
         wait("lamp-mode preset lands") {
-            (remote["brightness"] as? Int) == 100 && (remote["ct"] as? Int) == 4500 && (remote["mode"] as? Int) == 0
+            (remote["brightness"] as? Int) == 50 && (remote["ct"] as? Int) == 2700
         }
         check(ModePreset.all.map { [Int($0.brightness), Int($0.ct)] } == [[50, 2700], [60, 3500], [50, 4000], [100, 4500]],
               "lamp-mode presets match the lamp's factory defaults")
-        check(m.activeModePreset == 4, "lamp-mode highlight survives the mode-0 readback")
-        check(m.mode == 0, "lamp-mode readback follows the firmware mode")
         m.setBrightness(55)
-        check(m.activeModePreset == nil, "manual brightness clears the lamp-mode highlight")
-        m.setToggleModeA(4)
-        m.setToggleModeB(2)
-        m.apply(modePreset: ModePreset.all[3])
-        m.hotkeyToggleDeskMode()
-        check(m.activeModePreset == 2 && m.mode == 2, "hotkey switches away from the active lamp preset")
-        m.hotkeyToggleDeskMode()
-        check(m.activeModePreset == 4 && m.mode == 4, "hotkey switches back to the active lamp preset")
-        m.resetToggleModes()
+        check(m.activePresetKey == nil, "manual brightness clears the preset highlight")
 
         m.apply(scene: LightScene.all[2])
-        check(m.ct == 6500 && m.brightness == 60 && m.isActive(LightScene.all[2]), "scene sets brightness and colour temperature")
+        wait("scene fades to its brightness and colour temperature") {
+            m.ct == 6500 && m.brightness == 60
+        }
+        check(m.isActive(LightScene.all[2]), "scene tile is highlighted")
         var custom = LightScene.all[0]
         custom.name = "写代码"
         custom.ct = 5200
         custom.brightness = 66
         m.scenes[0] = custom
         m.apply(scene: m.scenes[0])
-        check(m.ct == 5200 && m.brightness == 66 && m.isActive(m.scenes[0]), "custom scene applies")
+        wait("custom scene fades in") { m.ct == 5200 && m.brightness == 66 }
+        check(m.isActive(m.scenes[0]), "custom scene applies")
         let reloadedScenes = LightModel(helper: nil, settingsDefaults: suite)
         check(reloadedScenes.scenes[0].name == "写代码" && reloadedScenes.scenes[0].brightness == 66,
               "custom scene persists")
@@ -239,7 +257,7 @@ enum DevTools {
               "and the lamp still dims in brighter light and fills in dimmer light")
         check(AmbientCurve.target(lux: 5, offset: 90) == 100 && AmbientCurve.target(lux: 5000, offset: -90) == 5, "brightness stays within 5–100")
         var taught = 0
-        m.onManualBrightness = { taught += 1 }
+        m.onManualBrightness = { _ in taught += 1 }
         m.setBrightness(33, auto: true)
         m.setBrightness(44)
         check(taught == 1 && m.brightness == 44, "only a manual brightness change teaches the preference")

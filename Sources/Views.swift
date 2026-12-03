@@ -21,40 +21,52 @@ struct VisualEffect: NSViewRepresentable {
     func updateNSView(_ nsView: NSVisualEffectView, context: Context) {}
 }
 
-/// Control Center style slider: a tall rounded track with a round thumb.
+/// Control Center style slider (the macOS display/volume look): a thin rounded track,
+/// a white filled portion up to the thumb, and a round white thumb that overhangs the track.
+/// Apple's Control Center slider itself is private API, so this recreates its geometry.
 struct TrackSlider: View {
-    enum Style { case fill(Color), gradient([Color]) }
+    enum Style { case plain, gradient([Color]) }
 
     let value: Double
     let range: ClosedRange<Double>
     let style: Style
     let onChange: (Double) -> Void
 
-    private let height: CGFloat = 24
+    private let thumb: CGFloat = 20
+    private let track: CGFloat = 6
+    private let height: CGFloat = 22
 
     var body: some View {
         GeometryReader { geo in
             let w = geo.size.width
             let frac = CGFloat((value - range.lowerBound) / (range.upperBound - range.lowerBound))
-            let x = height / 2 + (w - height) * min(max(frac, 0), 1)
+            let x = thumb / 2 + (w - thumb) * min(max(frac, 0), 1)
             ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(Color.primary.opacity(0.22))
+                    .frame(height: track)
                 switch style {
-                case .fill(let color):
-                    Capsule().fill(Color.primary.opacity(0.10))
-                    Capsule().fill(color).frame(width: x + height / 2)
+                case .plain:
+                    Capsule()
+                        .fill(Color.white)
+                        .frame(width: max(x, track), height: track)
+                        .shadow(color: .black.opacity(0.10), radius: 1, y: 0.5)
                 case .gradient(let colors):
-                    Capsule().fill(LinearGradient(colors: colors, startPoint: .leading, endPoint: .trailing))
+                    Capsule()
+                        .fill(LinearGradient(colors: colors, startPoint: .leading, endPoint: .trailing))
+                        .frame(height: track)
                 }
                 Circle()
                     .fill(Color.white)
-                    .shadow(color: .black.opacity(0.28), radius: 2, y: 0.5)
+                    .shadow(color: .black.opacity(0.30), radius: 2.5, y: 1)
                     .overlay(Circle().strokeBorder(Color.black.opacity(0.06)))
-                    .frame(width: height - 3, height: height - 3)
-                    .offset(x: x - (height - 3) / 2)
+                    .frame(width: thumb, height: thumb)
+                    .offset(x: x - thumb / 2)
             }
+            .frame(height: height)
             .contentShape(Rectangle())
             .gesture(DragGesture(minimumDistance: 0).onChanged { g in
-                let f = Double(min(max((g.location.x - height / 2) / (w - height), 0), 1))
+                let f = Double(min(max((g.location.x - thumb / 2) / (w - thumb), 0), 1))
                 onChange(range.lowerBound + f * (range.upperBound - range.lowerBound))
             })
         }
@@ -162,7 +174,7 @@ struct PanelView: View {
         if !dev.online { return "设备离线" }
         if !model.hasState { return "读取中…" }
         if !model.isOn { return "已关闭" }
-        if let m = LightMode.name(model.activeModePreset ?? model.mode) { return "已开启 · \(m)模式" }
+        if let k = model.resolvedPresetKey { return "已开启 · \(model.presetName(k))" }
         return "已开启"
     }
 
@@ -190,20 +202,28 @@ struct PanelView: View {
                 row("sun.max.fill", "亮度", "\(Int(model.brightness))%",
                     minus: { model.setBrightness(model.brightness - 1) },
                     plus: { model.setBrightness(model.brightness + 1) })
-                TrackSlider(value: model.brightness, range: LightModel.brightnessRange,
-                            style: .fill(Palette.amber)) { model.setBrightness($0) }
+                HStack(spacing: 8) {
+                    Image(systemName: "sun.min").font(.system(size: 10)).foregroundStyle(.secondary)
+                    TrackSlider(value: model.brightness, range: LightModel.brightnessRange,
+                                style: .plain) { model.setBrightness($0) }
+                    Image(systemName: "sun.max.fill").font(.system(size: 12)).foregroundStyle(.secondary)
+                }
             }
 
             VStack(alignment: .leading, spacing: 6) {
                 row("thermometer.medium", "色温", "\(Int(model.ct))K",
                     minus: { model.setCT(model.ct - 50) },
                     plus: { model.setCT(model.ct + 50) })
-                TrackSlider(value: model.ct, range: LightModel.ctRange,
-                            style: .gradient([Palette.warm, Palette.neutral, Palette.cool])) { model.setCT($0) }
+                HStack(spacing: 8) {
+                    Image(systemName: "flame.fill").font(.system(size: 10)).foregroundStyle(Palette.warm)
+                    TrackSlider(value: model.ct, range: LightModel.ctRange,
+                                style: .plain) { model.setCT($0) }
+                    Image(systemName: "snowflake").font(.system(size: 11)).foregroundStyle(Palette.cool)
+                }
                 HStack(spacing: 4) {
                     ForEach(CTPreset.all, id: \.self) { k in
                         let selected = model.isOn && model.ct == k
-                        Button { model.setCT(k) } label: {
+                        Button { model.setCT(k, animated: true) } label: {
                             Text(verbatim: "\(Int(k))")
                                 .font(.system(size: 10.5, weight: .medium).monospacedDigit())
                                 .frame(maxWidth: .infinity)
@@ -424,7 +444,7 @@ struct PanelView: View {
                 Section("快捷键（⌃⌥⌘ +）") {
                     Text("K　打开面板")
                     Text("0　开关灯")
-                    Text("9　\(model.toggleModeAName) / \(model.toggleModeBName) 切换")
+                    Text("9　切换预设")
                     Text("=  /  -　亮度增减")
                     Text("]  /  [　色温冷暖")
                     Divider()
@@ -465,7 +485,7 @@ struct PresetSettingsView: View {
                 Text("预设").font(.headline)
                 Spacer()
                 Button("全部恢复默认") {
-                    model.resetToggleModes()
+                    model.resetCycle()
                     model.resetScenes()
                 }
                 .font(.caption)
@@ -477,22 +497,33 @@ struct PresetSettingsView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     VStack(alignment: .leading, spacing: 6) {
-                        sectionTitle("9 键切换的模式")
-                        Picker("第一个模式", selection: Binding(get: { model.toggleModeA },
-                                                               set: { model.setToggleModeA($0) })) {
-                            ForEach(LightMode.all, id: \.id) { m in
-                                Label(m.name, systemImage: m.symbol).tag(m.id)
-                            }
-                        }
-                        Picker("第二个模式", selection: Binding(get: { model.toggleModeB },
-                                                               set: { model.setToggleModeB($0) })) {
-                            ForEach(LightMode.all, id: \.id) { m in
-                                Label(m.name, systemImage: m.symbol).tag(m.id)
-                            }
-                        }
-                        Text("当前：\(model.toggleModeAName) ↔ \(model.toggleModeBName)")
+                        sectionTitle("模式切换")
+                        Text("按 ⌃⌥⌘9 依次切换到下一个勾选的预设。")
                             .font(.caption).foregroundStyle(.secondary)
-                        Button("恢复默认（电脑 ↔ 办公）") { model.resetToggleModes() }
+                        LazyVGrid(columns: [GridItem(.flexible(), spacing: 8),
+                                            GridItem(.flexible(), spacing: 8)], spacing: 6) {
+                            ForEach(model.cycleEntries) { entry in
+                                let on = model.cycleKeys.contains(entry.key)
+                                Button { model.setCycleEnabled(entry.key, !on) } label: {
+                                    HStack(spacing: 5) {
+                                        Image(systemName: entry.symbol).font(.system(size: 10.5))
+                                        Text(entry.name).font(.caption).lineLimit(1)
+                                        Spacer(minLength: 2)
+                                        Image(systemName: on ? "checkmark.circle.fill" : "circle")
+                                            .font(.system(size: 10))
+                                            .opacity(on ? 1 : 0.45)
+                                    }
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 5)
+                                    .frame(maxWidth: .infinity)
+                                    .background(Capsule().fill(on ? Palette.amber : Color.primary.opacity(0.08)))
+                                    .foregroundStyle(on ? Color.black.opacity(0.8) : Color.primary)
+                                    .contentShape(Capsule())
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        Button("恢复默认（全部预设）") { model.resetCycle() }
                             .buttonStyle(.link).font(.caption)
                     }
 
@@ -534,11 +565,11 @@ struct PresetSettingsView: View {
                     .buttonStyle(.link)
             }
             sliderRow("亮度", value: scene.wrappedValue.brightness, range: LightModel.brightnessRange,
-                      style: .fill(Palette.amber), suffix: "%", step: 1) {
+                      style: .plain, suffix: "%", step: 1) {
                 scene.wrappedValue.brightness = $0
             }
             sliderRow("色温", value: scene.wrappedValue.ct, range: LightModel.ctRange,
-                      style: .gradient([Palette.warm, Palette.neutral, Palette.cool]), suffix: "K", step: 50) {
+                      style: .plain, suffix: "K", step: 50) {
                 scene.wrappedValue.ct = $0
             }
         }

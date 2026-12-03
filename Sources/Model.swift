@@ -41,7 +41,7 @@ enum PanelSettingsPage: String, Identifiable {
 
 /// Per-mode brightness + colour temperature for the four built-in lamp modes
 /// (fixed defaults, not user editable). The lamp reports mode 0 once
-/// brightness/ct are overwritten, so the app also keeps `activeModePreset`
+/// brightness/ct are overwritten, so the app also keeps `activePresetKey`
 /// to remember which tile was chosen.
 struct ModePreset: Identifiable, Equatable {
     let id: Int
@@ -108,17 +108,16 @@ final class LightModel: ObservableObject {
     @Published var brightness: Double = 50
     @Published var ct: Double = 4000
     @Published var mode = 0
-    @Published var toggleModeA: Int {
-        didSet { settingsDefaults.set(toggleModeA, forKey: "toggleModeA") }
-    }
-    @Published var toggleModeB: Int {
-        didSet { settingsDefaults.set(toggleModeB, forKey: "toggleModeB") }
+    /// Presets the ⌃⌥⌘9 shortcut cycles through, in canonical order (lamp modes, then scenes).
+    @Published var cycleKeys: [String] {
+        didSet { settingsDefaults.set(cycleKeys, forKey: "cycleKeys") }
     }
     @Published var scenes: [LightScene] {
         didSet { LightScene.save(scenes, to: settingsDefaults) }
     }
-    /// The lamp-mode tile the user last picked; survives the lamp's mode-0 readback.
-    @Published var activeModePreset: Int? = nil
+    /// The preset the user last applied (or the lamp reports). This, not the cloud readback,
+    /// drives the tile highlight: the lamp resets its mode to 0 as soon as brightness/ct change.
+    @Published var activePresetKey: String? = nil
     @Published var delayOn = false
     @Published var delayRemain = 0
     @Published var hasState = false
@@ -145,7 +144,7 @@ final class LightModel: ObservableObject {
     /// The user changed the light by hand (as opposed to automation).
     var onManualLight: (() -> Void)?
     /// The user picked a brightness by hand (slider, steppers, shortcuts, scenes).
-    var onManualBrightness: (() -> Void)?
+    var onManualBrightness: ((Double) -> Void)?
 
     private let helper: Helper?
     private let settingsDefaults: UserDefaults
@@ -158,21 +157,21 @@ final class LightModel: ObservableObject {
     private var refreshWaiters: [(Bool) -> Void] = []
     private var noticeToken = 0
 
-    private static func loadToggleModes(from defaults: UserDefaults) -> (Int, Int) {
-        let valid = Set(LightMode.all.map(\.id))
-        var a = defaults.object(forKey: "toggleModeA") as? Int ?? 1
-        var b = defaults.object(forKey: "toggleModeB") as? Int ?? 4
-        if !valid.contains(a) { a = 1 }
-        if !valid.contains(b) || b == a { b = (a == 4 ? 1 : 4) }
-        return (a, b)
+    /// Every preset the shortcut can cycle through: the four lamp modes, then the four scenes.
+    static let allCycleKeys: [String] = LightMode.all.map { "mode:\($0.id)" } + LightScene.all.map { "scene:\($0.id)" }
+
+    private static func loadCycleKeys(from defaults: UserDefaults) -> [String] {
+        guard let saved = defaults.stringArray(forKey: "cycleKeys") else { return allCycleKeys }
+        let picked = Set(saved)
+        let kept = allCycleKeys.filter { picked.contains($0) }
+        return kept.isEmpty ? allCycleKeys : kept
     }
 
     init(helper: Helper?, settingsDefaults: UserDefaults = .standard) {
         self.helper = helper
         self.settingsDefaults = settingsDefaults
-        let pair = Self.loadToggleModes(from: settingsDefaults)
-        self.toggleModeA = pair.0
-        self.toggleModeB = pair.1
+        let pair = Self.loadCycleKeys(from: settingsDefaults)
+        self.cycleKeys = pair
         self.scenes = LightScene.load(from: settingsDefaults)
         helper?.onEvent = { [weak self] in self?.handleEvent($0) }
         helper?.onExit = { [weak self] in
@@ -183,8 +182,77 @@ final class LightModel: ObservableObject {
     }
 
     var device: Device? { devices.first { $0.did == selectedDID } }
-    var toggleModeAName: String { LightMode.name(toggleModeA) ?? "—" }
-    var toggleModeBName: String { LightMode.name(toggleModeB) ?? "—" }
+
+    // MARK: Presets (shared by the panel tiles and the shortcut cycle)
+
+    /// One row in the settings list: a lamp mode or a scene, addressed by key.
+    struct CycleEntry: Identifiable {
+        let key: String
+        let symbol: String
+        let name: String
+        var id: String { key }
+    }
+
+    var cycleEntries: [CycleEntry] {
+        Self.allCycleKeys.map { key in
+            CycleEntry(key: key, symbol: presetSymbol(key), name: presetName(key))
+        }
+    }
+
+    func presetName(_ key: String) -> String {
+        if key.hasPrefix("mode:"), let id = Int(key.dropFirst(5)), let n = LightMode.name(id) { return n }
+        if key.hasPrefix("scene:") {
+            let id = String(key.dropFirst(6))
+            if let s = scenes.first(where: { $0.id == id }) { return s.name }
+        }
+        return "预设"
+    }
+
+    func presetSymbol(_ key: String) -> String {
+        if key.hasPrefix("mode:"), let id = Int(key.dropFirst(5)) {
+            return LightMode.all.first { $0.id == id }?.symbol ?? "lightbulb"
+        }
+        if key.hasPrefix("scene:") {
+            let id = String(key.dropFirst(6))
+            if let s = scenes.first(where: { $0.id == id }) { return s.symbol }
+        }
+        return "lightbulb"
+    }
+
+    /// The preset currently in effect, if any (lamp-mode highlight first, then an exact scene match).
+    var resolvedPresetKey: String? {
+        guard isOn else { return nil }
+        if let k = activePresetKey { return k }
+        if mode > 0 { return "mode:\(mode)" }
+        let b = Self.clampBrightness(brightness)
+        let c = Self.clampCT(ct)
+        if let mp = ModePreset.all.first(where: { $0.brightness == b && $0.ct == c }) {
+            return "mode:\(mp.id)"
+        }
+        if let sc = scenes.first(where: { isActive($0) }) { return "scene:\(sc.id)" }
+        return nil
+    }
+
+    func setCycleEnabled(_ key: String, _ enabled: Bool) {
+        var picked = Set(cycleKeys)
+        if enabled { picked.insert(key) } else { picked.remove(key) }
+        if picked.isEmpty { picked.insert(key) }
+        cycleKeys = Self.allCycleKeys.filter { picked.contains($0) }
+    }
+
+    func resetCycle() { cycleKeys = Self.allCycleKeys }
+
+    func applyPreset(key: String) {
+        if key.hasPrefix("mode:"), let id = Int(key.dropFirst(5)),
+           let mp = ModePreset.all.first(where: { $0.id == id }) {
+            apply(modePreset: mp)
+            return
+        }
+        if key.hasPrefix("scene:") {
+            let id = String(key.dropFirst(6))
+            if let sc = scenes.first(where: { $0.id == id }) { apply(scene: sc) }
+        }
+    }
 
     // MARK: Lifecycle
 
@@ -340,7 +408,7 @@ final class LightModel: ObservableObject {
         if let v = (d["mode"] as? NSNumber)?.intValue, free("mode"), mode != v { mode = v }
         if let v = (d["mode"] as? NSNumber)?.intValue, free("mode"), v > 0 {
             // the lamp stays in that mode until brightness/ct are overwritten (then it reports 0)
-            activeModePreset = v
+            activePresetKey = "mode:\(v)"
         }
         if let v = d["delay"] as? Bool, free("delay"), delayOn != v { delayOn = v }
         if let v = (d["delayRemain"] as? NSNumber)?.intValue, delayRemain != v { delayRemain = v }
@@ -429,7 +497,7 @@ final class LightModel: ObservableObject {
     /// Used by automation: never counts as a manual change.
     func autoPower(_ on: Bool, ct target: Double? = nil, brightness level: Double? = nil) {
         isOn = on
-        activeModePreset = nil
+        activePresetKey = nil
         var items: [(String, Any)] = [("on", on)]
         if on, let t = target {
             ct = t
@@ -444,98 +512,187 @@ final class LightModel: ObservableObject {
 
     func togglePower() { setPower(!isOn) }
 
-    func setBrightness(_ v: Double, auto: Bool = false) {
-        let c = min(max(v.rounded(), Self.brightnessRange.lowerBound), Self.brightnessRange.upperBound)
+    func setBrightness(_ v: Double, auto: Bool = false, animated: Bool = false) {
+        let c = Self.clampBrightness(v)
         if auto {
             // automation only adjusts a lamp that is already on
             guard isOn else { return }
+            cancelGlide()
             brightness = c
             mode = 0
             push([("brightness", Int(c))])
             return
         }
-        brightness = c
         mode = 0
-        if !auto { activeModePreset = nil }
-        push(turningOn() + [("brightness", Int(c))])
-        if !auto { onManualBrightness?() }
+        activePresetKey = nil
+        if animated {
+            push(turningOn())
+            glideLight(toBrightness: c, ct: ct)
+        } else {
+            cancelGlide()
+            brightness = c
+            push(turningOn() + [("brightness", Int(c))])
+        }
+        onManualBrightness?(c)
     }
 
-    func setCT(_ v: Double, auto: Bool = false) {
-        let c = min(max((v / 50).rounded() * 50, Self.ctRange.lowerBound), Self.ctRange.upperBound)
-        ct = c
+    func setCT(_ v: Double, auto: Bool = false, animated: Bool = false) {
+        let c = Self.clampCT(v)
         mode = 0
-        if !auto { activeModePreset = nil }
         if auto {
+            cancelGlide()
+            ct = c
             push([("ct", Int(c))])
+            return
+        }
+        activePresetKey = nil
+        onManualLight?()
+        if animated {
+            push(turningOn())
+            glideLight(toBrightness: brightness, ct: c)
         } else {
-            onManualLight?()
+            cancelGlide()
+            ct = c
             push(turningOn() + [("ct", Int(c))])
         }
     }
 
     func setMode(_ m: Int) {
         mode = m
-        activeModePreset = m
+        activePresetKey = "mode:\(m)"
         onManualLight?()
         push(turningOn() + [("mode", m)], forceRefresh: true)
     }
 
-    /// Applies a lamp-mode preset: mode + the preset's brightness and colour temperature.
-    /// The lamp clears its mode to 0 after the overwrite; the highlight is kept in `activeModePreset`.
+    /// Applies a lamp-mode preset as a fade to its brightness and colour temperature.
+    /// The mode command itself is deliberately not sent: the lamp would snap straight to that
+    /// mode and then be dragged back through the fade. The preset values are identical to the
+    /// lamp's own mode defaults, so the result is the same light without the flicker.
     func apply(modePreset mp: ModePreset) {
         guard LightMode.name(mp.id) != nil else { return }
-        let b = min(max(mp.brightness.rounded(), Self.brightnessRange.lowerBound), Self.brightnessRange.upperBound)
-        let c = min(max((mp.ct / 50).rounded() * 50, Self.ctRange.lowerBound), Self.ctRange.upperBound)
+        let b = Self.clampBrightness(mp.brightness)
+        let c = Self.clampCT(mp.ct)
         mode = mp.id
-        brightness = b
-        ct = c
-        activeModePreset = mp.id
+        activePresetKey = "mode:\(mp.id)"
         onManualLight?()
-        onManualBrightness?()
-        push(turningOn() + [("mode", mp.id), ("brightness", Int(b)), ("ct", Int(c))], forceRefresh: true)
+        onManualBrightness?(b)
+        push(turningOn())
+        glideLight(toBrightness: b, ct: c)
     }
 
     func isActive(modePreset mp: ModePreset) -> Bool {
-        isOn && activeModePreset == mp.id
+        isOn && activePresetKey == "mode:\(mp.id)"
     }
 
     func apply(scene: LightScene) {
-        let b = min(max(scene.brightness.rounded(), Self.brightnessRange.lowerBound), Self.brightnessRange.upperBound)
-        let c = min(max((scene.ct / 50).rounded() * 50, Self.ctRange.lowerBound), Self.ctRange.upperBound)
-        brightness = b
-        ct = c
+        let b = Self.clampBrightness(scene.brightness)
+        let c = Self.clampCT(scene.ct)
         mode = 0
-        activeModePreset = nil
+        activePresetKey = "scene:\(scene.id)"
         onManualLight?()
-        push(turningOn() + [("brightness", Int(b)), ("ct", Int(c))])
-        onManualBrightness?()
+ onManualBrightness?(b)
+        push(turningOn())
+        glideLight(toBrightness: b, ct: c)
     }
 
     func isActive(_ scene: LightScene) -> Bool {
         let b = min(max(scene.brightness.rounded(), Self.brightnessRange.lowerBound), Self.brightnessRange.upperBound)
         let c = min(max((scene.ct / 50).rounded() * 50, Self.ctRange.lowerBound), Self.ctRange.upperBound)
-        return isOn && brightness == b && ct == c
+        return isOn && (activePresetKey == "scene:\(scene.id)" || (brightness == b && ct == c))
+    }
+
+    // MARK: Smooth transitions
+
+    /// A running ease-in-out glide of brightness and colour temperature.
+    private struct Glide {
+        let fromB: Double, fromC: Double
+        let toB: Double, toC: Double
+        let start: Date
+        let duration: TimeInterval
+    }
+
+    private var glide: Glide?
+    private var glideTimer: Timer?
+    private var lastSentB = -1
+    private var lastSentC = -1
+
+    static func clampBrightness(_ v: Double) -> Double {
+        min(max(v.rounded(), brightnessRange.lowerBound), brightnessRange.upperBound)
+    }
+
+    static func clampCT(_ v: Double) -> Double {
+        min(max((v / 50).rounded() * 50, ctRange.lowerBound), ctRange.upperBound)
+    }
+
+    /// Stops a glide in progress (a manual drag takes over instantly).
+    func cancelGlide() {
+        glideTimer?.invalidate()
+        glideTimer = nil
+        glide = nil
+    }
+
+    /// Moves the lamp to the target through a short series of steps instead of one jump, so the
+    /// change reads as a fade. Long hops take proportionally longer; small nudges stay quick.
+    func glideLight(toBrightness targetB: Double, ct targetC: Double, extraDelay: TimeInterval = 0) {
+        let b0 = brightness, c0 = ct
+        let b1 = Self.clampBrightness(targetB)
+        let c1 = Self.clampCT(targetC)
+        cancelGlide()
+        lastSentB = Int(b0)
+        lastSentC = Int(c0)
+
+        let span = max(abs(b1 - b0) / 100, abs(c1 - c0) / 3800)
+        if span < 0.004 {
+            brightness = b1
+            ct = c1
+            push([("brightness", Int(b1)), ("ct", Int(c1))])
+            return
+        }
+        let duration = min(2.8, 0.5 + 2.2 * span)
+        glide = Glide(fromB: b0, fromC: c0, toB: b1, toC: c1,
+                      start: Date().addingTimeInterval(extraDelay), duration: duration)
+        let timer = Timer(timeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
+            self?.stepGlide()
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        glideTimer = timer
+    }
+
+    private func stepGlide() {
+        guard let g = glide else { cancelGlide(); return }
+        let elapsed = Date().timeIntervalSince(g.start)
+        if elapsed < 0 { return }
+        let p = min(1, elapsed / g.duration)
+        let e = p * p * (3 - 2 * p)
+        let b = g.fromB + (g.toB - g.fromB) * e
+        let c = g.fromC + (g.toC - g.fromC) * e
+        brightness = b.rounded()
+        ct = Self.clampCT(c)
+        sendGlideStep()
+        if p >= 1 {
+            cancelGlide()
+            brightness = g.toB
+            ct = g.toC
+            if Int(g.toB) != lastSentB || Int(g.toC) != lastSentC {
+                lastSentB = Int(g.toB)
+                lastSentC = Int(g.toC)
+                push([("brightness", Int(g.toB)), ("ct", Int(g.toC))], forceRefresh: true)
+            }
+        }
+    }
+
+    /// Only sends when the rounded value actually moved, so a glide costs a handful of requests.
+    private func sendGlideStep() {
+        let b = Int(brightness), c = Int(ct)
+        var items: [(String, Any)] = []
+        if b != lastSentB { items.append(("brightness", b)); lastSentB = b }
+        if c != lastSentC { items.append(("ct", c)); lastSentC = c }
+        guard !items.isEmpty else { return }
+        mode = 0
+        push(items)
     }
 
     // MARK: Editable settings
-
-    func setToggleModeA(_ id: Int) {
-        guard LightMode.name(id) != nil, id != toggleModeA else { return }
-        if id == toggleModeB { toggleModeB = toggleModeA }
-        toggleModeA = id
-    }
-
-    func setToggleModeB(_ id: Int) {
-        guard LightMode.name(id) != nil, id != toggleModeB else { return }
-        if id == toggleModeA { toggleModeA = toggleModeB }
-        toggleModeB = id
-    }
-
-    func resetToggleModes() {
-        toggleModeA = 1
-        toggleModeB = 4
-    }
 
     func resetScenes() {
         scenes = LightScene.all
@@ -600,34 +757,38 @@ final class LightModel: ObservableObject {
 
     func hotkeyBrightness(_ delta: Double) {
         whenFresh {
-            self.setBrightness(self.brightness + delta)
-            self.onHUD?(HUDInfo(symbol: "sun.max.fill", text: "\(Int(self.brightness))%",
-                                fraction: self.brightness / 100))
+            let target = Self.clampBrightness(self.brightness + delta)
+            self.setBrightness(target, animated: true)
+            self.onHUD?(HUDInfo(symbol: "sun.max.fill", text: "\(Int(target))%",
+                                fraction: target / 100))
         }
     }
 
     func hotkeyCT(_ delta: Double) {
         whenFresh {
-            self.setCT(self.ct + delta)
+            let target = Self.clampCT(self.ct + delta)
+            self.setCT(target, animated: true)
             let r = Self.ctRange
-            self.onHUD?(HUDInfo(symbol: "thermometer.medium", text: "\(Int(self.ct))K",
-                                fraction: (self.ct - r.lowerBound) / (r.upperBound - r.lowerBound)))
+            self.onHUD?(HUDInfo(symbol: "thermometer.medium", text: "\(Int(target))K",
+                                fraction: (target - r.lowerBound) / (r.upperBound - r.lowerBound)))
         }
     }
 
-    /// Toggles between the two lamp modes chosen in settings (default: 电脑 ↔ 办公).
-    func hotkeyToggleDeskMode() {
+    /// Cycles through the presets ticked in settings (所有灯内预设 + 场景预设 by default).
+    func cyclePreset() {
         whenFresh {
             guard self.device?.isBar2 == true else {
-                self.onHUD?(HUDInfo(symbol: "exclamationmark.triangle", text: "此灯不支持模式切换", fraction: nil))
+                self.onHUD?(HUDInfo(symbol: "exclamationmark.triangle", text: "此灯不支持预设切换", fraction: nil))
                 return
             }
-            let current = self.activeModePreset ?? self.mode
-            let next = current == self.toggleModeB ? self.toggleModeA : self.toggleModeB
-            self.setMode(next)
-            let info = LightMode.all.first { $0.id == next }
+            let keys = self.cycleKeys.isEmpty ? Self.allCycleKeys : self.cycleKeys
+            let current = self.resolvedPresetKey
+            let idx = current.flatMap { keys.firstIndex(of: $0) } ?? -1
+            let next = keys[(idx + 1) % keys.count]
+            self.applyPreset(key: next)
+            let info = self.cycleEntries.first { $0.key == next }
             self.onHUD?(HUDInfo(symbol: info?.symbol ?? "lightbulb",
-                                text: "\(info?.name ?? "模式")模式", fraction: nil))
+                                text: info?.name ?? "切换预设", fraction: nil))
         }
     }
 }

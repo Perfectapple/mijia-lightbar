@@ -260,7 +260,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         hotkeys = [
             HotKey(keyCode: kVK_ANSI_K) { [weak self] in self?.togglePanel() },
             HotKey(keyCode: kVK_ANSI_0) { [weak self] in self?.model.hotkeyToggle() },
-            HotKey(keyCode: kVK_ANSI_9) { [weak self] in self?.model.hotkeyToggleDeskMode() },
+            HotKey(keyCode: kVK_ANSI_9) { [weak self] in self?.model.cyclePreset() },
             HotKey(keyCode: kVK_ANSI_Equal) { [weak self] in self?.model.hotkeyBrightness(10) },
             HotKey(keyCode: kVK_ANSI_Minus) { [weak self] in self?.model.hotkeyBrightness(-10) },
             HotKey(keyCode: kVK_ANSI_RightBracket) { [weak self] in self?.model.hotkeyCT(400) },
